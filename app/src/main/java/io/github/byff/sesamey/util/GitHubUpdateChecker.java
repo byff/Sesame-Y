@@ -6,13 +6,17 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -49,6 +53,9 @@ public final class GitHubUpdateChecker {
     /** 最新通用版 APK 下载地址；检测成功后填充，供「新版下载」打开 */
     private static volatile String latestApkUrl;
 
+    /** 上次检查结果文件 */
+    private static final String RESULT_FILE_NAME = "update_check_result.json";
+
     private GitHubUpdateChecker() {
     }
 
@@ -62,6 +69,7 @@ public final class GitHubUpdateChecker {
 
     /**
      * 后台线程检测更新；发现新版时回调（主线程）让界面刷新提示。
+     * <p>每次检查都会记录结果与时间，失败时带上具体原因，便于自行判断是网络问题还是版本问题。
      *
      * @param onUpdated 检测到新版后的回调（在主线程执行）；检测失败不回调
      */
@@ -69,13 +77,16 @@ public final class GitHubUpdateChecker {
         final String currentVersion = ViewAppInfo.getAppVersion();
         if (currentVersion == null || currentVersion.isEmpty()) {
             Log.record("更新检测#当前版本为空，跳过");
+            saveResult("跳过", "当前版本为空");
             return;
         }
         new Thread(() -> {
             try {
                 String tag = fetchLatestTag();
                 if (tag == null) {
-                    Log.record("更新检测#拉取最新版本失败（api.github.com 不可达或限流）");
+                    String reason = "api.github.com 不可达或限流，网页版兜底也失败";
+                    Log.record("更新检测#拉取最新版本失败（" + reason + "）");
+                    saveResult("失败", reason);
                     return;
                 }
                 String latestVersion = stripV(tag);
@@ -83,17 +94,61 @@ public final class GitHubUpdateChecker {
                 Log.record("更新检测#最新 " + latestVersion + " / 当前 " + currentVersion);
                 if (!isUpdateAvailable(currentVersion, latestVersion)) {
                     Log.record("更新检测#已是最新版，无需提示");
+                    saveResult("已是最新版本", latestVersion);
                     return;
                 }
                 ViewAppInfo.setHasUpdate(true);
                 Log.record("更新检测#发现新版 " + latestVersion + "，已提示「有新版」");
+                saveResult("发现新版 " + latestVersion, latestVersion);
                 if (onUpdated != null) {
                     onUpdated.run();
                 }
             } catch (Throwable t) {
-                Log.record("更新检测#异常: " + t.getMessage());
+                String reason = t.getMessage() != null ? t.getMessage() : "未知异常";
+                Log.record("更新检测#异常: " + reason);
+                saveResult("失败", reason);
             }
         }, "check-update").start();
+    }
+
+    /** 保存检查结果到文件，供关于页展示。 */
+    private static void saveResult(String conclusion, String detail) {
+        try {
+            File dir = new File(FileUtil.MAIN_DIRECTORY_FILE, "");
+            if (!dir.exists()) {
+                dir.mkdirs();
+            }
+            File file = new File(dir, RESULT_FILE_NAME);
+            SimpleDateFormat sdf = new SimpleDateFormat("MM-dd HH:mm", Locale.getDefault());
+            JSONObject json = new JSONObject();
+            json.put("time", sdf.format(new Date()));
+            json.put("conclusion", conclusion);
+            json.put("detail", detail != null ? detail : "");
+            FileUtil.write2File(json.toString(), file);
+        } catch (Throwable ignored) {
+            // 保存结果失败不影响检测流程
+        }
+    }
+
+    /** 读取上次检查结果，供关于页展示。无记录时返回 null。 */
+    public static String[] getLastCheckResult() {
+        try {
+            File file = new File(FileUtil.MAIN_DIRECTORY_FILE, RESULT_FILE_NAME);
+            if (!file.exists()) {
+                return null;
+            }
+            String body = FileUtil.readFromFile(file);
+            if (body == null || body.isEmpty()) {
+                return null;
+            }
+            JSONObject json = new JSONObject(body);
+            String time = json.optString("time", "");
+            String conclusion = json.optString("conclusion", "");
+            String detail = json.optString("detail", "");
+            return new String[]{time, conclusion, detail};
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     /**

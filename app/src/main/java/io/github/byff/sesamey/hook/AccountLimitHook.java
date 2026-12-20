@@ -125,6 +125,9 @@ public final class AccountLimitHook {
     /** dex 扫描是否已安排到后台线程 */
     private static volatile boolean sScanScheduled;
 
+    /** dex 签名缓存：path#lastModified → 扫描到的类名列表，避免每次启动重复枚举十几万类名 */
+    private static final Map<String, List<String>> sDexScanCache = new LinkedHashMap<>();
+
     private AccountLimitHook() {
     }
 
@@ -252,6 +255,8 @@ public final class AccountLimitHook {
     /**
      * 扫描宿主 APK 与 split APK 的账号包：
      * 只保留同时满足 getCount() 返回 int 且存在 d/c/queryAccountList 列表字段的类。
+     * <p>按 dex 签名（path#lastModified）缓存扫描结果，同一版本后续启动直接复用候选，
+     * 不再每次枚举十几万类名，减少后台 CPU 与耗电。
      */
     private static List<Class<?>> scanCountClasses(ClassLoader classLoader) {
         ArrayList<Class<?>> result = new ArrayList<>();
@@ -270,40 +275,62 @@ public final class AccountLimitHook {
         }
         int scanned = 0;
         for (String path : paths) {
-            DexFile dexFile = null;
+            File dexFile = new File(path);
+            String cacheKey = path + "#" + dexFile.lastModified();
+            List<String> cachedNames = sDexScanCache.get(cacheKey);
+            if (cachedNames != null) {
+                // 命中缓存：跳过 DexFile.entries() 枚举，只做 Class.forName + 筛选
+                Log.i(TAG, "dex 签名缓存命中: " + path);
+                for (String name : cachedNames) {
+                    try {
+                        Class<?> clazz = Class.forName(name, false, classLoader);
+                        if (isCountClassCandidate(clazz)) {
+                            result.add(clazz);
+                        }
+                    } catch (Throwable ignored) {
+                        // 类可能已不存在，跳过
+                    }
+                }
+                continue;
+            }
+            List<String> matchedNames = new ArrayList<>();
+            DexFile dexFileObj = null;
             try {
-                dexFile = new DexFile(new File(path));
-                Enumeration<String> entries = dexFile.entries();
+                dexFileObj = new DexFile(dexFile);
+                Enumeration<String> entries = dexFileObj.entries();
                 while (entries.hasMoreElements()) {
                     String name = entries.nextElement();
                     if (!name.startsWith(ACCOUNT_PACKAGE_PREFIX)) {
                         continue;
                     }
                     scanned++;
-                    Class<?> clazz;
                     try {
-                        clazz = Class.forName(name, false, classLoader);
+                        Class<?> clazz = Class.forName(name, false, classLoader);
+                        if (isCountClassCandidate(clazz)) {
+                            result.add(clazz);
+                            matchedNames.add(name);
+                            Log.i(TAG, "dex 扫描到 getCount 类: " + name);
+                        } else if (hasGetCountMethod(clazz)) {
+                            Log.i(TAG, "getCount 类(字段未匹配): " + name
+                                    + "，List字段: " + describeListFields(clazz));
+                        }
                     } catch (Throwable ignored) {
                         continue;
-                    }
-                    if (isCountClassCandidate(clazz)) {
-                        result.add(clazz);
-                        Log.i(TAG, "dex 扫描到 getCount 类: " + name);
-                    } else if (hasGetCountMethod(clazz)) {
-                        Log.i(TAG, "getCount 类(字段未匹配): " + name
-                                + "，List字段: " + describeListFields(clazz));
                     }
                 }
             } catch (Throwable t) {
                 Log.printStackTrace(TAG + "#扫描 dex 失败: " + path, t);
             } finally {
-                if (dexFile != null) {
+                if (dexFileObj != null) {
                     try {
-                        dexFile.close();
+                        dexFileObj.close();
                     } catch (Throwable ignored) {
                         // 关闭失败不影响 Hook。
                     }
                 }
+            }
+            if (!matchedNames.isEmpty()) {
+                sDexScanCache.put(cacheKey, matchedNames);
             }
         }
         Log.i(TAG, "账号包类扫描: " + scanned + "，候选: " + result.size());

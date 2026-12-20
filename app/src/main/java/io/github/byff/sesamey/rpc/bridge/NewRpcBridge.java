@@ -325,6 +325,7 @@ public class NewRpcBridge implements RpcBridge {
                         rpcEntity.wait(30_000);
                     }
                     if (!rpcEntity.getHasResult()) {
+                        Log.error("RPC 超时(30s) | method: " + rpcEntity.getRequestMethod());
                         return null;
                     }
                     if (!rpcEntity.getHasError()) {

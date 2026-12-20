@@ -1,5 +1,6 @@
 package io.github.byff.sesamey.ui.miuix
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -117,6 +118,16 @@ fun ExtensionsScreen(activity: MiuixExtensionsActivity) {
                 ArrowPreference(
                     title = "设置自定义走路路径(queue)",
                     onClick = { inputMode = "queue"; inputText = "" }
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+
+            SmallTitle(text = "状态")
+            CardColumn {
+                ArrowPreference(
+                    title = "今日概览",
+                    summary = "风控限停、各模块运行、游戏任务次数",
+                    onClick = { context.startActivity(Intent(context, MiuixTodayOverviewActivity::class.java)) }
                 )
             }
             Spacer(Modifier.height(12.dp))

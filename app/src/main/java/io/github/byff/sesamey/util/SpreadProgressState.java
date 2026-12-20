@@ -176,8 +176,8 @@ public final class SpreadProgressState {
                     // 同等级推进
                     if (newProgress - oldProgress > 0.01) {
                         accumulated += newProgress - oldProgress;
-                        data.put("growthAccumulated", accumulated);
                     }
+                    data.put("growthAccumulated", accumulated);
                     data.put("startValue", existing.optInt("startValue", totalValue));
                     // level 字段缺失（oldLevel<0 且未升级）时，totalValue 回落兜底记一次升级
                     if (oldLevel < 0 && totalValue < existing.optInt("startValue", totalValue)) {

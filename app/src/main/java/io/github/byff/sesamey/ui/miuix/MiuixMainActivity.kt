@@ -147,6 +147,9 @@ class MiuixMainActivity : MiuixBaseActivity() {
     /** 激活探测已重试次数,上限见 MAX_RUN_TYPE_PROBE_TIMES */
     private var runTypeProbeTimes = 0
 
+    /** 上次更新检查时间戳（毫秒），用于 onResume 30 分钟节流 */
+    private var lastUpdateCheckTime = 0L
+
     private lateinit var titleRunner: Runnable
 
     init {
@@ -247,6 +250,7 @@ class MiuixMainActivity : MiuixBaseActivity() {
         ViewAppInfo.checkRunType()
         updateSubTitle(ViewAppInfo.getRunType())
         // GitHub 更新检测：发现新版时置位 hasUpdate，首页版本号后提示「有新版」
+        lastUpdateCheckTime = System.currentTimeMillis()
         GitHubUpdateChecker.checkUpdate {
             runOnUiThread { hasUpdateState.value = true }
         }
@@ -301,6 +305,13 @@ class MiuixMainActivity : MiuixBaseActivity() {
         treeMatureAccounts = io.github.byff.sesamey.util.TreeMatureState.readToday()
             .map { UserIdMap.getAccountLabel(it) ?: it }
             .sorted()
+        // 回到前台按 30 分钟节流补一次更新检查：已发现新版或正在下载时自动跳过
+        if (!hasUpdateState.value && System.currentTimeMillis() - lastUpdateCheckTime > 30 * 60 * 1000L) {
+            lastUpdateCheckTime = System.currentTimeMillis()
+            GitHubUpdateChecker.checkUpdate {
+                runOnUiThread { hasUpdateState.value = true }
+            }
+        }
     }
 
     /** 各账号今日施肥进度数据（uid → 场景 → {stageText, totalValue, startValue}），供 SpreadProgressView 展示 */

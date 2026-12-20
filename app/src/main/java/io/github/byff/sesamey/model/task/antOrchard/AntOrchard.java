@@ -1151,15 +1151,14 @@ public class AntOrchard extends ModelTask {
         return Outcome.RETRY;
     }
 
-    /** 限时挑战子任务探针：重拉 {@code orchardSyncIndex}，按 taskId 找该子任务状态。 */
+    /** 限时挑战子任务探针：从子场景活动列表（extend 字段）按 taskId 找该子任务状态。 */
     private TaskAttemptPolicy.ProbeResult probeLimitedTimeChildStatus(String childTaskId) {
         try {
-            JSONObject root = new JSONObject(AntOrchardRpcCall.orchardSyncIndex());
-            if (!MessageUtil.checkResultCode(TAG, root)) {
+            JSONObject challenge = fetchLimitedTimeChallengeData();
+            if (challenge == null) {
                 return TaskAttemptPolicy.ProbeResult.UNKNOWN;
             }
-            JSONObject challenge = root.optJSONObject("limitedTimeChallenge");
-            JSONArray taskArray = challenge == null ? null : challenge.optJSONArray("limitedTimeChallengeTasks");
+            JSONArray taskArray = challenge.optJSONArray("limitedTimeChallengeTasks");
             if (taskArray == null) {
                 return TaskAttemptPolicy.ProbeResult.UNKNOWN;
             }
@@ -2818,18 +2817,67 @@ public class AntOrchard extends ModelTask {
     /**
      * 限时挑战活动
      */
-    private void limitedTimeChallenge() {
+    /**
+     * 从子场景活动列表查询限时挑战数据（extend 字段）。
+     * <p>extend 可能是 JSON 字符串或 JSONObject，两种形态都兼容。
+     * 查询失败时兜底走 orchardSyncIndex 顶层字段。
+     */
+    private JSONObject fetchLimitedTimeChallengeData() {
         try {
-            // 使用无参版本，因为你的RPC方法不支持参数
+            String result = AntOrchardRpcCall.querySubplotsActivity("LIMITED_TIME_CHALLENGE");
+            JSONObject jo = new JSONObject(result);
+            if (!MessageUtil.checkResultCode(TAG, jo)) {
+                Log.record("querySubplotsActivity(LIMITED_TIME_CHALLENGE) 查询失败，走兜底");
+                return fetchLimitedTimeChallengeFromHomepage();
+            }
+            JSONArray activityList = jo.optJSONArray("subplotsActivityList");
+            if (activityList == null) {
+                return fetchLimitedTimeChallengeFromHomepage();
+            }
+            for (int i = 0; i < activityList.length(); i++) {
+                JSONObject activity = activityList.optJSONObject(i);
+                if (activity == null || !"LIMITED_TIME_CHALLENGE".equals(activity.optString("activityType"))) {
+                    continue;
+                }
+                Object extend = activity.opt("extend");
+                if (extend instanceof JSONObject) {
+                    return (JSONObject) extend;
+                }
+                if (extend instanceof String) {
+                    String str = (String) extend;
+                    if (!str.isEmpty()) {
+                        return new JSONObject(str);
+                    }
+                }
+                Log.record("LIMITED_TIME_CHALLENGE extend 字段为空或格式异常，走兜底");
+                return fetchLimitedTimeChallengeFromHomepage();
+            }
+            Log.record("subplotsActivityList 中无 LIMITED_TIME_CHALLENGE 活动，走兜底");
+            return fetchLimitedTimeChallengeFromHomepage();
+        } catch (Throwable t) {
+            Log.err(TAG, "fetchLimitedTimeChallengeData err:", t);
+            return fetchLimitedTimeChallengeFromHomepage();
+        }
+    }
+
+    /** 兜底：从首页接口顶层读取限时挑战数据（旧逻辑）。 */
+    private JSONObject fetchLimitedTimeChallengeFromHomepage() {
+        try {
             String response = AntOrchardRpcCall.orchardSyncIndex();
             JSONObject root = new JSONObject(response);
-
             if (!MessageUtil.checkResultCode(TAG, root)) {
-                Log.record("orchardSyncIndex 查询失败: " + response);
-                return;
+                return null;
             }
+            return root.optJSONObject("limitedTimeChallenge");
+        } catch (Throwable t) {
+            Log.err(TAG, "fetchLimitedTimeChallengeFromHomepage err:", t);
+            return null;
+        }
+    }
 
-            JSONObject challenge = root.optJSONObject("limitedTimeChallenge");
+    private void limitedTimeChallenge() {
+        try {
+            JSONObject challenge = fetchLimitedTimeChallengeData();
             if (challenge == null) {
                 Log.record("limitedTimeChallenge 字段不存在或为 null");
                 return;

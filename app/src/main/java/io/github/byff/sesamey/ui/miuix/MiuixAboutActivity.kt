@@ -19,9 +19,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -29,6 +34,7 @@ import androidx.compose.ui.unit.sp
 import io.github.byff.sesamey.R
 import io.github.byff.sesamey.data.Agreement
 import io.github.byff.sesamey.data.ViewAppInfo
+import io.github.byff.sesamey.util.GitHubUpdateChecker
 import io.github.byff.sesamey.util.ToastUtil
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Text
@@ -49,6 +55,9 @@ class MiuixAboutActivity : MiuixBaseActivity() {
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun AboutScreen(activity: MiuixAboutActivity) {
+    val context = LocalContext.current
+    var lastResult by remember { mutableStateOf(GitHubUpdateChecker.getLastCheckResult()) }
+
     Scaffold(
         topBar = {
             LogTopBar(
@@ -94,6 +103,28 @@ fun AboutScreen(activity: MiuixAboutActivity) {
             )
             Spacer(Modifier.height(24.dp))
             CardColumn {
+                ArrowPreference(
+                    title = "检查更新",
+                    onClick = {
+                        GitHubUpdateChecker.checkUpdate {
+                            lastResult = GitHubUpdateChecker.getLastCheckResult()
+                        }
+                        ToastUtil.show(context, "正在检查更新…")
+                    }
+                )
+                // 上次检查结果
+                val result = lastResult
+                if (result != null) {
+                    val time = result[0]
+                    val conclusion = result[1]
+                    val detail = result[2]
+                    Text(
+                        text = "$time 检查：${if (detail.isNotEmpty() && conclusion != "已是最新版本" && !conclusion.startsWith("发现新版")) "$conclusion（$detail）" else conclusion}",
+                        fontSize = 12.sp,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        modifier = Modifier.padding(start = 16.dp, top = 4.dp, bottom = 8.dp)
+                    )
+                }
                 ArrowPreference(
                     title = "在 GitHub 查看源码",
                     onClick = { openWebUrl(activity, "https://github.com/byff/Sesame-Y") }
