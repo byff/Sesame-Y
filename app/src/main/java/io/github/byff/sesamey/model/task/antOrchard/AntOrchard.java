@@ -4,6 +4,7 @@ import io.github.byff.sesamey.data.ConfigV2;
 import io.github.byff.sesamey.entity.AlipayAntOrchardTaskList;
 import io.github.byff.sesamey.entity.AlipayOrchardChouChouLeTaskList;
 import io.github.byff.sesamey.entity.AlipayPlantScene;
+import io.github.byff.sesamey.entity.AlipaySeed;
 import io.github.byff.sesamey.entity.AlipayUser;
 import io.github.byff.sesamey.data.ModelFields;
 import io.github.byff.sesamey.data.ModelGroup;
@@ -78,7 +79,10 @@ public class AntOrchard extends ModelTask {
     private BooleanModelField orchardAdRightsTask;
     private BooleanModelField orchardAutoHarvest;
     private BooleanModelField orchardAutoPlant;
+    private ChoiceModelField orchardSeedSource;
+    private SelectModelField orchardAlipaySeedList;
     private BooleanModelField orchardAutoChangeSeed;
+    private BooleanModelField orchardGameTaskEnhance;
     private BooleanModelField orchardTeamIntimacy;
     private BooleanModelField orchardRabbitGain;
     private BooleanModelField orchardFarmLink;
@@ -202,10 +206,18 @@ public class AntOrchard extends ModelTask {
                 .setDescription("果树种成可兑换时静默拉取种成记录执行收获，失败兜底打开兑换页"));
         modelFields.addField(orchardAutoPlant = new BooleanModelField("orchardAutoPlant", "自动种果树 | 开启", false)
                 .setDependsOn("orchardAutoHarvest")
-                .setDescription("收获后读取种子列表，默认种第一个有库存的种子"));
+                .setDescription("收获后读取种子列表，按种子来源选择种子种下"));
+        modelFields.addField(orchardSeedSource = new ChoiceModelField("orchardSeedSource", "种子来源", 0, new String[]{"淘宝途径", "支付宝种子"})
+                .setDependsOn("orchardAutoPlant")
+                .setDescription("淘宝途径：自动种第一个有库存的种子；支付宝种子：按勾选优先级选择有库存的支付宝种子"));
+        modelFields.addField(orchardAlipaySeedList = new SelectModelField("orchardAlipaySeedList", "支付宝种子列表 | 优先级", new LinkedHashSet<>(), AlipaySeed::getList)
+                .setDependsOn("orchardSeedSource")
+                .setDescription("勾选的种子按列表顺序优先选择有库存的"));
         modelFields.addField(orchardAutoChangeSeed = new BooleanModelField("orchardAutoChangeSeed", "队长换种/队员让路", false)
                 .setDependsOn("orchardSpreadManure")
-                .setDescription("仅队长生效：当前是20-30元档作物、等级≥12且当前等级进度≥30%时自动换成10-20元档价值最高的种子；队员在同一条件下会停止施肥让路，等队长换种"));
+                .setDescription("仅队长生效、仅淘宝途径：当前是20-30元档作物、等级≥12且当前等级进度≥30%时自动换成10-20元档价值最高的种子；队员在同一条件下会停止施肥让路，等队长换种"));
+        modelFields.addField(orchardGameTaskEnhance = new BooleanModelField("orchardGameTaskEnhance", "游戏任务增强(GR)", false)
+                .setDescription("待完成的游戏/小程序类肥料任务改走无界面进游戏与厂商行为上报，执行后回查任务列表领奖，并保留静默申报兜底"));
         modelFields.addField(orchardTeamIntimacy = new BooleanModelField("orchardTeamIntimacy", "小队亲密度肥料礼包", false));
         modelFields.addField(orchardRabbitGain = new BooleanModelField("orchardRabbitGain", "兔子肥料 | 满50g收取", false)
                 .setDescription("兔子每秒产0.5g、满50g封顶；满了自动收取，每天最多收8次（成功才计数）"));
@@ -276,7 +288,10 @@ public class AntOrchard extends ModelTask {
 
             // 自动收果树/种果树：收完种下新树，下一轮施肥才有树可施
             if (Boolean.TRUE.equals(orchardAutoHarvest.getValue())) {
-                AntOrchardAutoHarvest.harvest(Boolean.TRUE.equals(orchardAutoPlant.getValue()));
+                boolean autoPlant = Boolean.TRUE.equals(orchardAutoPlant.getValue());
+                int seedSource = orchardSeedSource != null ? orchardSeedSource.getValue() : 0;
+                java.util.Set<String> alipaySeeds = orchardAlipaySeedList != null ? orchardAlipaySeedList.getValue() : null;
+                AntOrchardAutoHarvest.harvest(autoPlant, seedSource, alipaySeeds);
             }
 
             // 好友助力
@@ -2983,6 +2998,10 @@ public class AntOrchard extends ModelTask {
                         JSONObject jr = new JSONObject(r);
                         if (MessageUtil.checkResultCode(TAG, jr)) {
                             Log.farm("游戏任务🧾[触发]#成功，子任务应当自动完成");
+                            // GR增强：厂商上报 + 回查任务列表领奖
+                            if (Boolean.TRUE.equals(orchardGameTaskEnhance.getValue())) {
+                                enhanceGameCenterTask(childTaskId, sceneCode, groupId);
+                            }
                         } else {
                             Log.farm("游戏任务⚠️[触发]#失败:" + r);
                         }
@@ -3018,10 +3037,58 @@ public class AntOrchard extends ModelTask {
         }
     }
 
+    /**
+     * GR增强：厂商行为上报 + 回查任务列表领奖 + 静默申报兜底。
+     * <p>对已触发 noticeGame 的游戏中心任务，追加厂商上报，轮询回查状态，
+     * 变为 FINISHED 即领奖；上报失败则静默申报（标记当日已完成，跳过）。</p>
+     */
+    private void enhanceGameCenterTask(String childTaskId, String sceneCode, String groupId) {
+        String flagKey = "orchard::gr::" + sceneCode + "/" + childTaskId;
+        try {
+            // 尝试厂商上报（appId=2021004165643274 为游戏中心入口）
+            boolean reported = io.github.byff.sesamey.model.task.antGame.MiniGameVendorReporter
+                    .report("2021004165643274", "游戏中心", "", "enterGame", 1, "OrchardGameTaskList");
+            if (!reported) {
+                // 静默申报兜底：标记当日已完成，跳过
+                Log.farm("游戏任务增强🔇[" + childTaskId + "]#厂商上报失败，静默申报兜底");
+                Status.flagToday(flagKey);
+                return;
+            }
+            // 回查任务列表：轮询 4 轮，状态变为 FINISHED 即领奖
+            for (int round = 1; round <= 4; round++) {
+                TimeUtil.sleep(3000);
+                TaskAttemptPolicy.ProbeResult status = probeLimitedTimeChildStatus(childTaskId);
+                Log.farm("游戏任务增强🔄[" + childTaskId + "]回查第" + round + "轮 状态=" + status);
+                if (status == TaskAttemptPolicy.ProbeResult.FINISHED || status == TaskAttemptPolicy.ProbeResult.RECEIVED) {
+                    String awardResp = AntOrchardRpcCall.receiveTaskAward("ORCHARD_LIMITED_TIME_CHALLENGE", childTaskId);
+                    JSONObject jo = new JSONObject(awardResp);
+                    if (MessageUtil.checkResultCode(TAG, jo)) {
+                        Log.farm("游戏任务增强🎁[" + childTaskId + "]领奖成功");
+                    }
+                    Status.flagToday(flagKey);
+                    return;
+                }
+            }
+            // 4 轮仍未完成：静默申报兜底
+            Log.farm("游戏任务增强⏳[" + childTaskId + "]#4轮回查未完成，静默申报兜底");
+            Status.flagToday(flagKey);
+        } catch (Throwable t) {
+            Log.err(TAG, "enhanceGameCenterTask err:", t);
+            Status.flagToday(flagKey);
+        }
+    }
+
     /* ============ 队长换种 / 队员让路 ============ */
 
     private boolean changeSeedEnabled() {
-        return orchardAutoChangeSeed.getValue().booleanValue();
+        if (!orchardAutoChangeSeed.getValue().booleanValue()) {
+            return false;
+        }
+        // 选择支付宝种子时自动换种失效，仅淘宝途径生效
+        if (orchardSeedSource != null && orchardSeedSource.getValue() != 0) {
+            return false;
+        }
+        return true;
     }
 
     /** 队员是否该停施肥：队长换种开关开、确认是队员、20-30元档、等级≥12、进度≥30% */

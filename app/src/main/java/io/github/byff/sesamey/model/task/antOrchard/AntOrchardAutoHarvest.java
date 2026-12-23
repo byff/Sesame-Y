@@ -9,6 +9,7 @@ import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
+import java.util.Set;
 
 import io.github.byff.sesamey.hook.ApplicationHook;
 import io.github.byff.sesamey.hook.Toast;
@@ -40,8 +41,10 @@ public class AntOrchardAutoHarvest {
      * 自动收获: 静默拉取种成记录并展示, 失败兜底打开兑换页面, 随后按开关尝试种植
      *
      * @param enableAutoPlant 是否开启自动种植
+     * @param seedSource      种子来源：0=淘宝途径，1=支付宝种子
+     * @param alipaySeeds     支付宝种子优先级列表（seedName 集合）
      */
-    public static boolean harvest(boolean enableAutoPlant) {
+    public static boolean harvest(boolean enableAutoPlant, int seedSource, Set<String> alipaySeeds) {
         try {
             Log.record(LOG_TAG + "开始自动收获");
 
@@ -63,7 +66,7 @@ public class AntOrchardAutoHarvest {
             }
 
             if (enableAutoPlant) {
-                autoPlant();
+                autoPlant(seedSource, alipaySeeds);
                 Log.farm(LOG_TAG + "自动收获+种植完成");
             } else {
                 Log.farm(LOG_TAG + "自动收获完成");
@@ -77,15 +80,18 @@ public class AntOrchardAutoHarvest {
     }
 
     /**
-     * 自动种植: 读取种子列表, 默认选第一个有库存的种子种下
+     * 自动种植: 读取种子列表, 按种子来源选择种子种下
+     *
+     * @param seedSource  种子来源：0=淘宝途径，1=支付宝种子
+     * @param alipaySeeds 支付宝种子优先级列表
      */
-    public static boolean autoPlant() {
+    public static boolean autoPlant(int seedSource, Set<String> alipaySeeds) {
         try {
             Log.record(LOG_TAG + "开始自动种植...");
 
             TimeUtil.sleep(getRandomDelay());
 
-            String[] selected = selectFirstSeed();
+            String[] selected = selectFirstSeed(seedSource, alipaySeeds);
             if (selected == null) {
                 Log.record(LOG_TAG + "无可用种子库存，跳过种植");
                 return false;
@@ -93,7 +99,7 @@ public class AntOrchardAutoHarvest {
 
             String seedCode = selected[0];
             String seedName = selected[1];
-            Log.record(LOG_TAG + "默认选第一个种: " + seedName);
+            Log.record(LOG_TAG + "选中种子: " + seedName);
 
             TimeUtil.sleep(getRandomDelay());
 
@@ -116,11 +122,13 @@ public class AntOrchardAutoHarvest {
     }
 
     /**
-     * 读取种子列表: 输出可选种子[种子1、种子2...], 默认选第一个有库存的
+     * 读取种子列表: 按种子来源选择有库存的种子
      *
+     * @param seedSource  种子来源：0=淘宝途径，1=支付宝种子
+     * @param alipaySeeds 支付宝种子优先级列表
      * @return {seedCode, seedName}, 无可用种子返回null
      */
-    public static String[] selectFirstSeed() {
+    public static String[] selectFirstSeed(int seedSource, Set<String> alipaySeeds) {
         try {
             String result = AntOrchardRpcCall.orchardSeedList();
             JSONObject jo = new JSONObject(result);
@@ -140,6 +148,40 @@ public class AntOrchardAutoHarvest {
             }
 
             List<String> options = new ArrayList<>();
+
+            if (seedSource == 1 && alipaySeeds != null && !alipaySeeds.isEmpty()) {
+                // 支付宝种子：按优先级列表选择第一个有库存的
+                // alipaySeeds 存的是 AlipaySeed.id（如 "apple"），需映射为 name（如 "苹果"）再匹配 seedTitle
+                java.util.Map<String, String> idToName = new java.util.HashMap<>();
+                for (io.github.byff.sesamey.entity.AlipaySeed s : io.github.byff.sesamey.entity.AlipaySeed.getList()) {
+                    idToName.put(s.id, s.name);
+                }
+                for (String preferredId : alipaySeeds) {
+                    String preferredName = idToName.get(preferredId);
+                    if (preferredName == null) {
+                        continue;
+                    }
+                    for (int i = 0; i < seedList.length(); i++) {
+                        JSONObject seed = seedList.optJSONObject(i);
+                        if (seed == null || !seed.optBoolean("hasInventory", false)) {
+                            continue;
+                        }
+                        String seedName = seed.optString("seedTitle");
+                        if (preferredName.equals(seedName)) {
+                            String seedCode = seed.optString("seedCode");
+                            if (seedCode != null && seedCode.length() > 0) {
+                                options.add(seedName);
+                                Log.record(LOG_TAG + "支付宝种子选中: " + seedName);
+                                return new String[]{seedCode, seedName};
+                            }
+                        }
+                    }
+                }
+                Log.record(LOG_TAG + "支付宝种子列表中无有库存种子，尝试淘宝途径兜底");
+                // 兜底：没找到支付宝种子，走淘宝途径
+            }
+
+            // 淘宝途径：选第一个有库存的种子
             String[] first = null;
             for (int i = 0; i < seedList.length(); i++) {
                 JSONObject seed = seedList.optJSONObject(i);

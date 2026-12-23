@@ -792,16 +792,33 @@ private fun levelText(json: org.json.JSONObject): String {
     return if (level >= 0) "${level}级" else "—"
 }
 
+/** 百分比归一：兼容服务端 0-1 小数与 0-100 两种口径，与 SpreadProgressState.normalizePercent 一致 */
+private fun normalizePercent(p: Double): Double {
+    if (p < 0) return 0.0
+    if (p <= 1.0) return p * 100.0
+    if (p > 100.0) return 100.0
+    return p
+}
+
 /** 增长进度：当前等级进度百分比，如 66.89% */
 private fun levelProgressText(json: org.json.JSONObject): String {
-    val pct = json.optDouble("currentLevelProgressPercentage", -1.0)
+    val pct = normalizePercent(json.optDouble("currentLevelProgressPercentage", -1.0))
     return if (pct >= 0) String.format("%.2f%%", pct) else "—"
 }
 
-/** 今日增长 = 升级次数×100% + 当前等级进度（如今天升2级、等级进度21.33% → 221.33%）；旧数据无该字段时回退旧公式 */
+/** 今日增长 = (当前等级×100 + 当前进度) − (起始等级×100 + 起始进度)；旧数据无 startLevel/startProgress 时回退旧公式 */
 private fun growthText(json: org.json.JSONObject): String {
-    // 今日增长 = 累计增量（同等级推进差值 + 升级时「旧等级剩余+新等级已走」），
-    // 增量已包含当前等级进度，不再叠加
+    val startLevel = json.optInt("startLevel", -1)
+    if (startLevel >= 0) {
+        val curLevel = json.optInt("level", -1)
+        val curProgress = normalizePercent(json.optDouble("currentLevelProgressPercentage", -1.0))
+        val startProgress = json.optDouble("startProgress", 0.0)
+        if (curLevel >= 0 && curProgress >= 0) {
+            val growth = (curLevel * 100.0 + curProgress) - (startLevel * 100.0 + startProgress)
+            return if (growth < 0) "0.00%" else String.format("%.2f%%", growth)
+        }
+    }
+    // 旧数据兜底：用 growthAccumulated 或 totalValue 差值
     val accumulated = json.optDouble("growthAccumulated", -1.0)
     if (accumulated >= 0) {
         return String.format("%.2f%%", accumulated)

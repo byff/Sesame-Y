@@ -214,6 +214,171 @@ public class Log {
     }
 
     /**
+     * 统一日志脱敏：手机号手写扫描（不跑正则），token=/Authorization: Bearer/Cookie: 裸露形态遮盖。
+     * <p>每条含数字的日志逐字符扫描 11 位手机号段（1[3-9] 开头），命中即遮盖为 前3****后4；
+     * token=、Authorization: Bearer、Cookie: 三种裸露凭据形态统一替换为 ***。</p>
+     */
+    private static String maskSensitive(String msg) {
+        if (msg == null || msg.isEmpty()) {
+            return msg;
+        }
+        // 手写扫描手机号：仅在含数字时逐字符扫描，避免每条日志都跑正则
+        if (containsDigit(msg)) {
+            msg = maskPhoneDigits(msg);
+        }
+        // token=... 裸露形态（长 key 先处理，避免 token= 误匹配 access_token= 等子串）
+        msg = maskTokenPattern(msg, "accessToken=");
+        msg = maskTokenPattern(msg, "access_token=");
+        msg = maskTokenPattern(msg, "refreshToken=");
+        msg = maskTokenPattern(msg, "ssoToken=");
+        msg = maskTokenPattern(msg, "sessionId=");
+        msg = maskTokenPattern(msg, "authCode=");
+        msg = maskTokenPattern(msg, "openid=");
+        msg = maskTokenPattern(msg, "secret=");
+        msg = maskTokenPattern(msg, "password=");
+        msg = maskTokenPattern(msg, "token=");
+        // Authorization: Bearer ...
+        msg = maskAuthorizationBearer(msg);
+        // Cookie: ...
+        msg = maskCookieHeader(msg);
+        return msg;
+    }
+
+    /** 快速判断字符串是否含数字 */
+    private static boolean containsDigit(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            if (s.charAt(i) >= '0' && s.charAt(i) <= '9') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 手写扫描 11 位手机号（1[3-9] 开头），遮盖为 前3****后4 */
+    private static String maskPhoneDigits(String s) {
+        StringBuilder sb = new StringBuilder(s.length() + 16);
+        int i = 0;
+        int len = s.length();
+        while (i < len) {
+            char c = s.charAt(i);
+            // 检测 1[3-9] 开头的 11 位连续数字
+            if (c == '1' && i + 10 < len) {
+                char second = s.charAt(i + 1);
+                if (second >= '3' && second <= '9') {
+                    boolean allDigits = true;
+                    for (int j = i + 2; j <= i + 10; j++) {
+                        if (s.charAt(j) < '0' || s.charAt(j) > '9') {
+                            allDigits = false;
+                            break;
+                        }
+                    }
+                    if (allDigits) {
+                        // 检查前后不是数字（避免截断更长数字串）
+                        boolean prevNotDigit = (i == 0) || (s.charAt(i - 1) < '0' || s.charAt(i - 1) > '9');
+                        boolean nextNotDigit = (i + 11 >= len) || (s.charAt(i + 11) < '0' || s.charAt(i + 11) > '9');
+                        if (prevNotDigit && nextNotDigit) {
+                            sb.append(s, i, i + 3);
+                            sb.append("****");
+                            sb.append(s, i + 7, i + 11);
+                            i += 11;
+                            continue;
+                        }
+                    }
+                }
+            }
+            sb.append(c);
+            i++;
+        }
+        return sb.toString();
+    }
+
+    /** 遮盖 token=xxx / accessToken=xxx 等裸露形态：值替换为 *** */
+    private static String maskTokenPattern(String s, String key) {
+        int idx = s.indexOf(key);
+        if (idx < 0) {
+            return s;
+        }
+        int valStart = idx + key.length();
+        // 跳过空白
+        while (valStart < s.length() && s.charAt(valStart) == ' ') {
+            valStart++;
+        }
+        if (valStart >= s.length()) {
+            return s;
+        }
+        char quote = s.charAt(valStart);
+        int valEnd;
+        if (quote == '"' || quote == '\'') {
+            valEnd = s.indexOf(quote, valStart + 1);
+            if (valEnd < 0) {
+                return s;
+            }
+        } else {
+            valEnd = valStart;
+            while (valEnd < s.length()) {
+                char c = s.charAt(valEnd);
+                if (c == ' ' || c == ',' || c == ';' || c == '}' || c == '\n' || c == '\r' || c == '\t') {
+                    break;
+                }
+                valEnd++;
+            }
+        }
+        if (valEnd <= valStart) {
+            return s;
+        }
+        return s.substring(0, valStart) + "***" + s.substring(valEnd);
+    }
+
+    /** 遮盖 Authorization: Bearer xxx */
+    private static String maskAuthorizationBearer(String s) {
+        int idx = s.indexOf("Authorization: Bearer ");
+        if (idx < 0) {
+            idx = s.indexOf("authorization: bearer ");
+            if (idx < 0) {
+                return s;
+            }
+        }
+        int valStart = idx + "Authorization: Bearer ".length();
+        int valEnd = valStart;
+        while (valEnd < s.length()) {
+            char c = s.charAt(valEnd);
+            if (c == ' ' || c == ',' || c == ';' || c == '}' || c == '\n' || c == '\r' || c == '\t') {
+                break;
+            }
+            valEnd++;
+        }
+        if (valEnd <= valStart) {
+            return s;
+        }
+        return s.substring(0, valStart) + "***" + s.substring(valEnd);
+    }
+
+    /** 遮盖 Cookie: xxx（多个 cookie 用分号分隔，整个值都遮盖） */
+    private static String maskCookieHeader(String s) {
+        int idx = s.indexOf("Cookie: ");
+        if (idx < 0) {
+            idx = s.indexOf("cookie: ");
+            if (idx < 0) {
+                return s;
+            }
+        }
+        int valStart = idx + "Cookie: ".length();
+        // Cookie 值延伸到行尾，不以分号截断（多个 cookie 都要遮）
+        int valEnd = valStart;
+        while (valEnd < s.length()) {
+            char c = s.charAt(valEnd);
+            if (c == '\n' || c == '\r') {
+                break;
+            }
+            valEnd++;
+        }
+        if (valEnd <= valStart) {
+            return s;
+        }
+        return s.substring(0, valStart) + "***" + s.substring(valEnd);
+    }
+
+    /**
      * 统一日志写入口：在消息前加上账号简称（账号1、账号2…），便于多账号下区分日志来源。
      * <p>序号由 {@code UserIdMap} 首次出现时分配并持久化，与配置页显示的账号序号一致；
      * 日志里**不写 uid、也不写昵称**，避免日志被分享/导出时把账号信息带出去。
@@ -225,6 +390,7 @@ public class Log {
         if (label == null) {
             label = accountLabel;
         }
+        msg = maskSensitive(msg);
         return label == null ? msg : "[" + label + "]" + msg;
     }
 

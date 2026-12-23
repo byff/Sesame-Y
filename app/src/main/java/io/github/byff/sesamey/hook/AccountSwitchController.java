@@ -537,6 +537,8 @@ public final class AccountSwitchController {
         pendingSwitchResolved = true;
         intervalWaitLogged = false;
         roundWaitLastLogAt = 0;
+        // 切号后清掉跨账号的内存缓存（shryou 学习到的 uid 等），避免上一账号数据串到本账号
+        io.github.byff.sesamey.model.task.antGame.MiniGameVendorReporter.clearShryouUidCache();
         Log.record("自动切号🔄️ 账号开始运行: " + label(uid));
     }
 

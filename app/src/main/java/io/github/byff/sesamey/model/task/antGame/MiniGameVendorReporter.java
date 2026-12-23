@@ -2772,6 +2772,18 @@ public final class MiniGameVendorReporter {
         return "";
     }
 
+    /** 切号后清掉跨账号缓存的 shryou uid（内存+持久化），避免上一账号数据串到本账号。 */
+    public static void clearShryouUidCache() {
+        SHRYOU_UIDS.clear();
+        try {
+            Context context = SimplePageManager.getContext();
+            if (context != null) {
+                context.getSharedPreferences(SHRYOU_UID_PREF, Context.MODE_PRIVATE).edit().clear().apply();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     /**
      * shryou（城主别慌）：登录链加密无法自行构造，改用流量学习到的 uid 直接调用明文
      * 上报接口 {@code docking/lewan/aliReport}（字段与游戏自身上报一致）。
