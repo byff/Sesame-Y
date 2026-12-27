@@ -38,13 +38,16 @@ public final class SpreadProgressState {
     private static void load() {
         File f = file();
         if (!f.exists()) {
+            PROGRESS.clear();
             return;
         }
         try {
             String json = FileUtil.readFromFile(f);
             if (json.isEmpty()) {
+                PROGRESS.clear();
                 return;
             }
+            PROGRESS.clear();
             // 兼容两种格式：新版 JSONObject（uid@date → scenes），旧版 JSONArray（[{uid,date,scenes}]）
             if (json.trim().startsWith("[")) {
                 JSONArray arr = new JSONArray(json);
