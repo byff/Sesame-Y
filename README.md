@@ -1,3 +1,5 @@
+# 推荐大家使用芝麻粒F和芝麻粒love，本项目主要为自用，目前功能已经满足我的要求，大概率不会进行功能上的更新了。F和love更新频率高，想要更多功能的推荐使用。
+
 # 芝麻粒-Y
 
 [![License](https://img.shields.io/github/license/byff/Sesame-Y.svg)](LICENSE)
