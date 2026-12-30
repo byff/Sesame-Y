@@ -759,7 +759,7 @@ private fun SpreadSummaryTable(accounts: List<Map.Entry<String, Map<String, org.
                     }
                 }
                 val values = listOf(
-                    cell { totalValueText(it) },
+                    cell { levelProgressText(it) },
                     cell { levelText(it) },
                     cell { growthText(it) },
                     cell { it.optString("stageText", "").ifEmpty { "—" } }
@@ -794,35 +794,38 @@ private fun normalizePercent(p: Double): Double {
     return p
 }
 
-/** 当前进度：服务端累计进度值 totalValue */
-private fun totalValueText(json: org.json.JSONObject): String {
-    val total = json.optInt("totalValue", -1)
-    return if (total >= 0) total.toString() else "—"
-}
-
-/** 当前等级：「14级 · 66.89%」（等级 + 等级内进度百分比） */
+/** 当前等级：服务端下发了数字等级时显示「14级」，没有该字段时留「—」 */
 private fun levelText(json: org.json.JSONObject): String {
     val level = json.optInt("level", -1)
-    if (level < 0) return "—"
-    val pct = normalizePercent(json.optDouble("currentLevelProgressPercentage", -1.0))
-    val pctText = if (pct >= 0) String.format("%.2f%%", pct) else ""
-    return if (pctText.isEmpty()) "${level}级" else "${level}级 · $pctText"
+    return if (level >= 0) "${level}级" else "—"
 }
 
-/** 今日增长 = totalValue − startValue（服务端累计进度值绝对差）；旧数据无 startValue 时回退旧公式 */
+/** 增长进度：当前等级进度百分比，如 66.89% */
+private fun levelProgressText(json: org.json.JSONObject): String {
+    val pct = normalizePercent(json.optDouble("currentLevelProgressPercentage", -1.0))
+    return if (pct >= 0) String.format("%.2f%%", pct) else "—"
+}
+
+/** 今日增长 = (当前等级×100 + 当前进度) − (起始等级×100 + 起始进度)；旧数据无 startLevel/startProgress 时回退旧公式 */
 private fun growthText(json: org.json.JSONObject): String {
-    val total = json.optInt("totalValue", -1)
-    val start = json.optInt("startValue", -1)
-    if (total >= 0 && start >= 0) {
-        val growth = total - start
-        return if (growth < 0) "0" else growth.toString()
+    val startLevel = json.optInt("startLevel", -1)
+    if (startLevel >= 0) {
+        val curLevel = json.optInt("level", -1)
+        val curProgress = normalizePercent(json.optDouble("currentLevelProgressPercentage", -1.0))
+        val startProgress = json.optDouble("startProgress", 0.0)
+        if (curLevel >= 0 && curProgress >= 0) {
+            val growth = (curLevel * 100.0 + curProgress) - (startLevel * 100.0 + startProgress)
+            return if (growth < 0) "0.00%" else String.format("%.2f%%", growth)
+        }
     }
-    // 旧数据兜底：growthAccumulated（百分比口径）或 totalValue 相对差
+    // 旧数据兜底：用 growthAccumulated 或 totalValue 差值
     val accumulated = json.optDouble("growthAccumulated", -1.0)
-    if (accumulated >= 0) return String.format("%.2f%%", accumulated)
-    val legacyTotal = json.optInt("totalValue", 0)
-    val legacyStart = json.optInt("startValue", legacyTotal)
-    val growth = if (legacyStart > 0) (legacyTotal - legacyStart) * 100.0 / legacyStart else 0.0
+    if (accumulated >= 0) {
+        return String.format("%.2f%%", accumulated)
+    }
+    val total = json.optInt("totalValue", 0)
+    val start = json.optInt("startValue", total)
+    val growth = if (start > 0) (total - start) * 100.0 / start else 0.0
     return if (growth < 0) "0.00%" else String.format("%.2f%%", growth)
 }
 
