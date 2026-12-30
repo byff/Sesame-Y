@@ -759,6 +759,11 @@ public class FileUtil {
     public static File getMiniGameTaskTableFile() {
         return getFile(MAIN_DIRECTORY_FILE, "MiniGameTaskTable.json");
     }
+
+    /** 按账号保存抓包学习到的游戏协议模板（appId/gid/action 等可重建字段）。 */
+    public static File getGameSpecsFile(String userId) {
+        return getFile(getUserDataDirectoryFile(userId), "gameSpecs.json");
+    }
     
     /** 自动拉黑记录（含日期），用于"超期自动解禁重试" */
     public static File getAutoBlackListMapFile() {

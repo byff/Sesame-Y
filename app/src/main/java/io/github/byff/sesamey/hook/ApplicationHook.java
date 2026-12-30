@@ -200,6 +200,11 @@ public class ApplicationHook extends XposedModule {
     @Getter
     private static volatile AlipayVersion alipayVersion = new AlipayVersion("");
 
+    public static String getAlipayVersionString() {
+        AlipayVersion ver = alipayVersion;
+        return ver == null ? "" : ver.getVersionString();
+    }
+
     @Getter
     private static volatile boolean hooked = false;
 
@@ -621,6 +626,12 @@ public class ApplicationHook extends XposedModule {
                         context = appService.getApplicationContext();
                         service = appService;
                         mainHandler = new Handler(Looper.getMainLooper());
+                        // 载入游戏协议映射（模块自带 games.json）；失败只影响扩展游戏，内置条目不受影响
+                        try {
+                            io.github.byff.sesamey.model.task.antGame.GameTask.load();
+                        } catch (Throwable t) {
+                            Log.err(TAG, "GameTask.load err:", t);
+                        }
                         mainTask = BaseTask.newInstance("MAIN_TASK", new Runnable() {
 
                             private volatile long lastExecTime = 0;

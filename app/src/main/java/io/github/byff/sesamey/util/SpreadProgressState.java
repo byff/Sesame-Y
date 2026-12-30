@@ -125,10 +125,10 @@ public final class SpreadProgressState {
 
     /**
      * 记录某账号某场景的进度。
-     * <p>存：stageText（阶段文案）、totalValue（当前进度）、level（当前等级 stageLevel）、
-     * currentLevelProgressPercentage（当前等级进度百分比）、currentProgress（当前等级内进度值）、
-     * happyPoint（肥料余额）、seedCode（作物身份，检测换种）。
-     * <p>今日增长口径：绝对差值 = (当前等级×100 + 当前进度) − (起始等级×100 + 起始进度)。
+     * <p>存：stageText（阶段文案）、totalValue（服务端累计进度值，权威指标）、
+     * level（当前等级 stageLevel）、currentLevelProgressPercentage（当前等级进度百分比）、
+     * currentProgress（当前等级内进度值）、happyPoint（肥料余额）、seedCode（作物身份，检测换种）。
+     * <p>今日增长口径：totalValue − startValue（服务端累计值绝对差），
      * 起点在首次记录时锁定，换种时重置。
      */
     public static synchronized void put(String uid, String scene, String stageText, int totalValue,
@@ -154,41 +154,29 @@ public final class SpreadProgressState {
             data.put("seedCode", seedCode == null ? "" : seedCode);
             double newProgress = normalizePercent(currentLevelProgressPercentage);
             if (existing != null) {
-                int oldLevel = existing.optInt("level", -1);
-                double oldProgress = normalizePercent(
-                        existing.optDouble("currentLevelProgressPercentage", -1));
                 String oldSeed = existing.optString("seedCode", "");
                 boolean seedChanged = !oldSeed.isEmpty()
                         && !oldSeed.equals(seedCode == null ? "" : seedCode);
                 if (seedChanged) {
-                    // 换种：果树回炉重长，旧进度作废，重置起点
+                    // 换种：果树回炉重长，旧进度作废，起点重置
                     data.put("startValue", totalValue);
                     data.put("startLevel", level);
                     data.put("startProgress", newProgress);
-                    data.put("growthAccumulated", 0.0);
+                } else if (existing.has("startValue")) {
+                    // 已有起点：保留，走 totalValue 绝对差公式
+                    data.put("startValue", existing.optInt("startValue", totalValue));
+                    data.put("startLevel", existing.optInt("startLevel", level));
+                    data.put("startProgress", existing.optDouble("startProgress", newProgress));
                 } else {
-                    if (existing.has("startLevel") && existing.has("startProgress")) {
-                        // 已有起点：保留，走新公式
-                        data.put("startValue", existing.optInt("startValue", totalValue));
-                        data.put("startLevel", existing.optInt("startLevel"));
-                        data.put("startProgress", existing.optDouble("startProgress"));
-                    } else {
-                        // 旧数据无起点：不写 startLevel/startProgress，UI 走 growthAccumulated 兜底
-                        data.put("startValue", existing.optInt("startValue", totalValue));
-                        double accumulated = existing.optDouble("growthAccumulated", 0.0);
-                        if ((level > oldLevel && oldLevel >= 0) || level < oldLevel) {
-                            accumulated += (100.0 - oldProgress) + newProgress;
-                        } else if (newProgress - oldProgress > 0.01) {
-                            accumulated += newProgress - oldProgress;
-                        }
-                        data.put("growthAccumulated", accumulated);
-                    }
+                    // 旧数据无起点：把当前值锁为起点（今日增长从 0 起算）
+                    data.put("startValue", totalValue);
+                    data.put("startLevel", level);
+                    data.put("startProgress", newProgress);
                 }
             } else {
                 data.put("startValue", totalValue);
                 data.put("startLevel", level);
                 data.put("startProgress", newProgress);
-                data.put("growthAccumulated", 0.0);
             }
         } catch (Throwable t) {
             Log.err(TAG, "put err:", t);

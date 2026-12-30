@@ -80,6 +80,11 @@ public class BaseModel extends Model {
         return value.contains(MiniGameTaskListMap.key(MiniGameTaskListMap.name(taskTitle, desc), listTitle))
                 || value.contains(MiniGameTaskListMap.key(taskTitle, listTitle));
     }
+
+    /** 上游（Lovesky）命名口径：游戏/跳转任务不执行黑名单，语义同 {@link #miniGameTaskDisallowList}。 */
+    public static Set<String> getMiniGameTaskBlackList() {
+        return miniGameTaskDisallowList.getValue();
+    }
     @Override
     public String getName() {
         return "基础";

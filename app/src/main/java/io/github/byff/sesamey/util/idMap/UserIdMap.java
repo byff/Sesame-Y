@@ -318,6 +318,11 @@ public class UserIdMap {
     public static String getCurrentUid() {
         return currentUid;
     }
+
+    /** 上游（Lovesky）命名口径，语义同 {@link #getCurrentUid()}。 */
+    public static String getCurrentUserId() {
+        return currentUid;
+    }
     
     public static String getCurrentMaskName() {
         return getMaskName(currentUid);

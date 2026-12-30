@@ -416,4 +416,28 @@ public class HanziToPinyin {
         tokens.add(new Token(tokenType, str, str));
         sb.setLength(0);
     }
+
+    /** 拼音首字母（汉字取拼音首字母、字母转小写、忽略数字与非汉字）。 */
+    public static String initials(String text) {
+        if (text == null || text.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        try {
+            for (Token t : getInstance().get(text)) {
+                if (t.type == Token.PINYIN && t.target != null && !t.target.isEmpty()) {
+                    sb.append(Character.toLowerCase(t.target.charAt(0)));
+                } else if (t.type == Token.LATIN && t.source != null && !t.source.isEmpty()) {
+                    char c = t.source.charAt(0);
+                    if (c >= 'a' && c <= 'z') {
+                        sb.append(c);
+                    } else if (c >= 'A' && c <= 'Z') {
+                        sb.append(Character.toLowerCase(c));
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return sb.toString();
+    }
 }
