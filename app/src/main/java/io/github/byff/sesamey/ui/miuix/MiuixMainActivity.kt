@@ -806,27 +806,35 @@ private fun levelProgressText(json: org.json.JSONObject): String {
     return if (pct >= 0) String.format("%.2f%%", pct) else "—"
 }
 
-/** 今日增长 = (当前等级×100 + 当前进度) − (起始等级×100 + 起始进度)；旧数据无 startLevel/startProgress 时回退旧公式 */
+/**
+ * 今日增长：由 SpreadProgressState 按「全局累计点数差 / 100」算好后存在 growthPercent 里，
+ * 这里直接读，不再在 UI 侧重复推导，避免两边口径不一致。
+ * <p>旧数据没有 growthPercent 时回退到等级与百分比折算。
+ */
 private fun growthText(json: org.json.JSONObject): String {
-    val startLevel = json.optInt("startLevel", -1)
-    if (startLevel >= 0) {
-        val curLevel = json.optInt("level", -1)
-        val curProgress = normalizePercent(json.optDouble("currentLevelProgressPercentage", -1.0))
-        val startProgress = json.optDouble("startProgress", 0.0)
-        if (curLevel >= 0 && curProgress >= 0) {
-            val growth = (curLevel * 100.0 + curProgress) - (startLevel * 100.0 + startProgress)
-            return if (growth < 0) "0.00%" else String.format("%.2f%%", growth)
-        }
+    val growth = json.optDouble("growthPercent", -1.0)
+    if (growth >= 0) {
+        return String.format("%.2f%%", growth)
     }
-    // 旧数据兜底：用 growthAccumulated 或 totalValue 差值
-    val accumulated = json.optDouble("growthAccumulated", -1.0)
-    if (accumulated >= 0) {
-        return String.format("%.2f%%", accumulated)
+    // 旧数据兜底：按等级与等级内百分比折算
+    val startLevel = json.optInt("startLevel", -1)
+    val curLevel = json.optInt("level", -1)
+    if (startLevel >= 0 && curLevel >= 0) {
+        val curProgress = normalizePercent(json.optDouble("currentLevelProgressPercentage", -1.0))
+        val startProgress = json.optDouble("startPct", -1.0)
+        if (curProgress >= 0 && startProgress >= 0) {
+            val delta = if (curLevel > startLevel) {
+                (100.0 - startProgress) + (curLevel - startLevel - 1) * 100.0 + curProgress
+            } else {
+                curProgress - startProgress
+            }
+            return if (delta < 0) "0.00%" else String.format("%.2f%%", delta)
+        }
     }
     val total = json.optInt("totalValue", 0)
     val start = json.optInt("startValue", total)
-    val growth = if (start > 0) (total - start) * 100.0 / start else 0.0
-    return if (growth < 0) "0.00%" else String.format("%.2f%%", growth)
+    val fallback = if (start > 0) (total - start) / 100.0 else 0.0
+    return if (fallback < 0) "0.00%" else String.format("%.2f%%", fallback)
 }
 
 /** 单个账号（或合计）的统计表：行=项目、列=今日/本月/今年 */

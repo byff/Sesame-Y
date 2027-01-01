@@ -19,11 +19,27 @@ import io.github.byff.sesamey.util.TimeUtil;
  * 3. 确认道具实例（仅确认，不覆盖 itemId）；
  * 4. 用道具一次性施肥 waterTimes=20。
  *
- * <p>返回语义：&gt;0 表示道具已消耗（watering 已成功执行）；-1 表示任一环节失败、道具未消耗。
+ * <p>返回语义：&gt;0 表示道具已消耗，本次道具施肥生效 {@code ITEM_TIMES} 次；-1 表示任一环节失败、道具未消耗。
+ * <p>{@link #getLastDailyCount()} 给出服务端上报的当日施肥总次数（权威值），失败时为 -1。
  */
 public final class OrchardBreakthrough {
 
     private static final String TAG = "OrchardBreakthrough";
+
+    /**
+     * 最近一次道具施肥后服务端上报的当日施肥总次数（statistics.dailyAppWateringCount）。
+     * <p>与「本次道具施肥次数」是两个量：前者含此前所有施肥，后者只含道具这一次。
+     * 调用方用它校准本地累计，避免把总次数当增量用。
+     */
+    private static volatile int lastDailyCount = -1;
+
+    /**
+     * 最近一次道具施肥成功后，服务端上报的当日施肥总次数（statistics.dailyAppWateringCount）。
+     * <p>失败时为 -1。调用方用它校准本地累计次数，不要拿它当「本次道具施肥次数」用。
+     */
+    public static int getLastDailyCount() {
+        return lastDailyCount;
+    }
 
     private static final String API_EXTRA_SET = "mtop.tmall.farm.orchard.extra.set";
     private static final String API_ISSUE = "mtop.latour2.strategy.issue";
@@ -307,11 +323,12 @@ public final class OrchardBreakthrough {
                 return -1;
             }
             int count = parseDailyCount(jo);
+            lastDailyCount = count;
             if (count > 0) {
-                Log.farm("芭芭农场🎯道具施肥[" + times + "次]");
-                return count;
+                Log.farm("芭芭农场🎯道具施肥[" + times + "次][当日累计" + count + "次]");
             }
-            return 1;
+            // 返回本次道具实际施肥次数（times），不是服务端当日累计（那是另一个量，存在 getLastDailyCount）
+            return times;
         } catch (Throwable t) {
             Log.i(TAG, "attempt err: " + t);
             fail("道具施肥", String.valueOf(t.getMessage()));

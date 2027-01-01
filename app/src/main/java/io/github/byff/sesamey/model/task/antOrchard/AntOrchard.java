@@ -1905,13 +1905,20 @@ public class AntOrchard extends ModelTask {
                     // 用「快速施肥20次」道具把当日上限从 200 顶到 219
                     if (mode219 && !failed219 && leftTimes == 1 && !breakthrough219TriedThisRun) {
                         breakthrough219TriedThisRun = true;
-                        int itemCount = OrchardBreakthrough.breakthrough219();
-                        if (itemCount > 0) {
+                        int itemTimes = OrchardBreakthrough.breakthrough219();
+                        if (itemTimes > 0) {
                             Status.flagToday(FLAG_BREAKTHROUGH_219_DONE);
-                            // 本地计数同步为道具后的服务端次数（道具按 20 封顶），互通美食窗口判断用
-                            spreadUsedTimes = Math.min(usedTimes, MAIN_SPREAD_DAILY_LIMIT - 1)
-                                    + Math.min(itemCount, 20);
-                            Log.farm("芭芭农场🎯突破[道具+" + itemCount + "次][今日到顶219]");
+                            // 道具一次施肥生效 itemTimes 次（20），这 20 次走的是道具接口、
+                            // 不经过 doSpreadManure，必须在这里补进统计，否则首页施肥次数少 20 次
+                            Statistics.addData(Statistics.DataType.SPREAD, itemTimes);
+                            Statistics.save();
+                            // 本地计数同步为道具后的服务端次数：优先用服务端上报的当日累计，
+                            // 取不到时退回「突破前次数 + 道具次数」
+                            int serverDaily = OrchardBreakthrough.getLastDailyCount();
+                            spreadUsedTimes = serverDaily > 0
+                                    ? serverDaily
+                                    : Math.min(usedTimes, MAIN_SPREAD_DAILY_LIMIT - 1) + itemTimes;
+                            Log.farm("芭芭农场🎯突破[道具+" + itemTimes + "次][今日" + spreadUsedTimes + "次]");
                             return false;
                         }
                         Status.flagToday(FLAG_219_FAILED_TODAY);

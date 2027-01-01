@@ -125,11 +125,14 @@ public final class SpreadProgressState {
 
     /**
      * 记录某账号某场景的进度。
-     * <p>存：stageText（阶段文案）、totalValue（当前进度）、level（当前等级 stageLevel）、
-     * currentLevelProgressPercentage（当前等级进度百分比）、currentProgress（当前等级内进度值）、
-     * happyPoint（肥料余额）、seedCode（作物身份，检测换种）。
-     * <p>今日增长口径：绝对差值 = (当前等级×100 + 当前进度) − (起始等级×100 + 起始进度)。
-     * 起点在首次记录时锁定，换种时重置。
+     * <p>存：stageText（阶段文案）、totalValue（服务端全局累计点数）、level（当前等级）、
+     * currentLevelProgressPercentage（当前等级内进度百分比）、currentProgress（当前等级内进度值）、
+     * happyPoint（肥料余额）、seedCode（作物身份，检测换种）、
+     * startValue（今日起点点数）、startLevel/startPct（今日起点等级与等级内进度）、
+     * growthPercent（今日增长百分比，读的时候直接用，不必再算）。
+     * <p>今日增长口径：totalValue 是跨等级不清零的全局累计点数，1 点 = 0.01%，
+     * 所以 (当前点数 − 起点点数) / 100 就是今日增长百分比；
+     * 跨级时该差值天然等于「旧等级剩余 + 新等级已走」，各账号之间也可直接横向比较。
      */
     public static synchronized void put(String uid, String scene, String stageText, int totalValue,
                                         int level, double currentLevelProgressPercentage, int currentProgress,
@@ -138,12 +141,30 @@ public final class SpreadProgressState {
             return;
         }
         load();
-        resetIfNewDay();
+        // 旧日期条目随本次保存一起清掉（末尾 save 会落盘）
+        pruneOldDays();
         String key = uid + "@" + today();
         Map<String, JSONObject> scenes = PROGRESS.computeIfAbsent(key, k -> new LinkedHashMap<>());
         JSONObject existing = scenes.get(scene);
         JSONObject data = new JSONObject();
         try {
+            double pct = normalizePercent(currentLevelProgressPercentage);
+            String oldSeed = existing == null ? "" : existing.optString("seedCode", "");
+            boolean seedChanged = existing != null && !oldSeed.isEmpty()
+                    && !oldSeed.equals(seedCode == null ? "" : seedCode);
+            int startValue;
+            int startLevel;
+            double startPct;
+            if (existing == null || seedChanged) {
+                // 当日首次记录（或换种回炉）：锁定今日起点
+                startValue = totalValue;
+                startLevel = level;
+                startPct = pct;
+            } else {
+                startValue = existing.optInt("startValue", totalValue);
+                startLevel = existing.optInt("startLevel", level);
+                startPct = normalizePercent(existing.optDouble("startPct", pct));
+            }
             data.put("stageText", stageText == null ? "" : stageText);
             data.put("totalValue", totalValue);
             data.put("level", level);
@@ -152,44 +173,10 @@ public final class SpreadProgressState {
             data.put("happyPoint", happyPoint >= 0 ? happyPoint
                     : (existing != null ? existing.optInt("happyPoint", -1) : -1));
             data.put("seedCode", seedCode == null ? "" : seedCode);
-            double newProgress = normalizePercent(currentLevelProgressPercentage);
-            if (existing != null) {
-                int oldLevel = existing.optInt("level", -1);
-                double oldProgress = normalizePercent(
-                        existing.optDouble("currentLevelProgressPercentage", -1));
-                String oldSeed = existing.optString("seedCode", "");
-                boolean seedChanged = !oldSeed.isEmpty()
-                        && !oldSeed.equals(seedCode == null ? "" : seedCode);
-                if (seedChanged) {
-                    // 换种：果树回炉重长，旧进度作废，重置起点
-                    data.put("startValue", totalValue);
-                    data.put("startLevel", level);
-                    data.put("startProgress", newProgress);
-                    data.put("growthAccumulated", 0.0);
-                } else {
-                    if (existing.has("startLevel") && existing.has("startProgress")) {
-                        // 已有起点：保留，走新公式
-                        data.put("startValue", existing.optInt("startValue", totalValue));
-                        data.put("startLevel", existing.optInt("startLevel"));
-                        data.put("startProgress", existing.optDouble("startProgress"));
-                    } else {
-                        // 旧数据无起点：不写 startLevel/startProgress，UI 走 growthAccumulated 兜底
-                        data.put("startValue", existing.optInt("startValue", totalValue));
-                        double accumulated = existing.optDouble("growthAccumulated", 0.0);
-                        if ((level > oldLevel && oldLevel >= 0) || level < oldLevel) {
-                            accumulated += (100.0 - oldProgress) + newProgress;
-                        } else if (newProgress - oldProgress > 0.01) {
-                            accumulated += newProgress - oldProgress;
-                        }
-                        data.put("growthAccumulated", accumulated);
-                    }
-                }
-            } else {
-                data.put("startValue", totalValue);
-                data.put("startLevel", level);
-                data.put("startProgress", newProgress);
-                data.put("growthAccumulated", 0.0);
-            }
+            data.put("startValue", startValue);
+            data.put("startLevel", startLevel);
+            data.put("startPct", startPct);
+            data.put("growthPercent", growthPercent(totalValue, startValue, level, startLevel, pct, startPct, seedChanged));
         } catch (Throwable t) {
             Log.err(TAG, "put err:", t);
             return;
@@ -198,9 +185,37 @@ public final class SpreadProgressState {
         save();
     }
 
+    /**
+     * 今日增长百分比。
+     * <p>主口径：totalValue 是跨等级不清零的全局累计点数（上游 OrchardChangeSeed 以
+     * totalValue % POINTS_PER_LEVEL 取等级内点数，可证其为全局计数），
+     * 因此 (当前 − 起点) / 100 即今日增长；跨级时该差值自然等于「旧等级剩余 + 新等级已走」。
+     * <p>兜底：若 totalValue 每级归零（差值为负），按等级与等级内百分比折算。
+     */
+    private static double growthPercent(int totalValue, int startValue, int level, int startLevel,
+                                        double pct, double startPct, boolean seedChanged) {
+        if (seedChanged) {
+            // 换种回炉重长：旧进度作废，今日增长从 0 起算
+            return 0.0;
+        }
+        int delta = totalValue - startValue;
+        if (delta >= 0) {
+            return delta / 100.0d;
+        }
+        double growth;
+        if (level > startLevel && startLevel >= 0) {
+            // 跨级：(旧等级剩余) + 中间整级 + (新等级已走)
+            growth = (100.0d - startPct) + (level - startLevel - 1) * 100.0d + pct;
+        } else if (level == startLevel) {
+            growth = pct - startPct;
+        } else {
+            growth = 0.0d;
+        }
+        return growth < 0 ? 0.0d : growth;
+    }
+
     /** 百分比归一：兼容服务端 0-1 小数与 0-100 两种口径，负值与超界钳制。 */
-    private static double normalizePercent(double p) {
-        if (p < 0) {
+    private static double normalizePercent(double p) {        if (p < 0) {
             return 0.0;
         }
         if (p <= 1.0) {
@@ -212,10 +227,13 @@ public final class SpreadProgressState {
         return p;
     }
 
-    /** 今日进度原始表：uid → (场景 → {stageText, totalValue, startValue})，供 UI 侧做账号名映射与进度计算。 */
+    /** 今日进度原始表：uid → (场景 → {stageText, totalValue, startValue, growthPercent})，供 UI 侧做账号名映射与进度计算。 */
     public static synchronized Map<String, Map<String, JSONObject>> entriesOfToday() {
         load();
-        resetIfNewDay();
+        // 只读路径：不落盘。UI 进程内存里的快照可能比 Hook 进程刚写入的基线旧，
+        // 一旦在这里 save() 就会把 Hook 刚写的今日起点覆盖成旧值，
+        // 表现为部分账号的「今日增长」按几天前的基线算、数值成倍偏大。
+        pruneOldDays();
         Map<String, Map<String, JSONObject>> result = new LinkedHashMap<>();
         for (Map.Entry<String, Map<String, JSONObject>> e : PROGRESS.entrySet()) {
             String key = e.getKey();
@@ -228,6 +246,17 @@ public final class SpreadProgressState {
 
     /** 跨天重置：只保留今天，删除更早的。 */
     public static synchronized void resetIfNewDay() {
+        if (pruneOldDays()) {
+            save();
+        }
+    }
+
+    /**
+     * 删除非今天的条目。
+     *
+     * @return 是否真的删掉了东西（调用方据此决定要不要落盘）
+     */
+    private static boolean pruneOldDays() {
         String today = today();
         boolean changed = false;
         // 必须用迭代器 remove：边遍历边 map.remove 会抛 ConcurrentModificationException
@@ -239,8 +268,6 @@ public final class SpreadProgressState {
                 it.remove();
             }
         }
-        if (changed) {
-            save();
-        }
+        return changed;
     }
 }
